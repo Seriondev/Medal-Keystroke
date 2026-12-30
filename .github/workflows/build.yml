@@ -1,0 +1,305 @@
+name: Build Vizko Keys v1.0.0
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14' }
+      - name: Tulis source
+        run: |
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'VZEOF'
+          pluginManagement { repositories { maven { url = 'https://maven.fabricmc.net/' }; mavenCentral(); gradlePluginPortal() } }
+          rootProject.name = 'vizkokeys'
+          VZEOF
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'VZEOF'
+          org.gradle.jvmargs=-Xmx2G
+          VZEOF
+          mkdir -p "$(dirname 'build.gradle')"
+          cat > 'build.gradle' <<'VZEOF'
+          plugins { id 'fabric-loom' version '1.11-SNAPSHOT' }
+          version = '1.0.0'
+          base { archivesName = 'vizkokeys' }
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.10'
+              mappings 'net.fabricmc:yarn:1.21.10+build.1:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.17.2'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.134.1+1.21.10'
+          }
+          tasks.withType(JavaCompile).configureEach { options.release = 21; options.encoding = 'UTF-8' }
+          VZEOF
+          mkdir -p "$(dirname 'src/main/resources/fabric.mod.json')"
+          cat > 'src/main/resources/fabric.mod.json' <<'VZEOF'
+          {
+            "schemaVersion": 1, "id": "vizkokeys", "version": "1.0.0", "name": "Vizko Keys",
+            "description": "Keystroke + mouse view. Command: /key", "environment": "client",
+            "entrypoints": { "client": ["vizko.keys.Keys"] },
+            "depends": { "minecraft": "1.21.10", "fabricloader": ">=0.17.0", "fabric-api": "*" }
+          }
+          VZEOF
+          mkdir -p "$(dirname 'src/main/java/vizko/keys/Keys.java')"
+          cat > 'src/main/java/vizko/keys/Keys.java' <<'VZEOF'
+          package vizko.keys;
+
+          import java.nio.file.*;
+          import java.util.Properties;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+          import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+          import net.fabricmc.loader.api.FabricLoader;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.gl.RenderPipelines;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.util.Identifier;
+          import org.lwjgl.glfw.GLFW;
+
+          public class Keys implements ClientModInitializer {
+              // X, Y (%), lebar, tinggi, keseluruhan (%)
+              static final int[] DEF = {0, 100, 100, 100, 100};
+              static final int[] val = DEF.clone();
+              static boolean on = true;
+              static final String[] NAME = {"x", "y", "width", "height", "scale"};
+              static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("vizkokeys.properties");
+              static boolean open;
+
+              static final Identifier BG = tex("bg"), HL = tex("hl"), FG = tex("fg");
+              static Identifier tex(String n) { return Identifier.of("vizkokeys", "textures/" + n + ".png"); }
+
+              // {kode GLFW, x0, y0, x1, y1} dalam koordinat desain
+              static final int[][] K = {
+                  {256,46,22,136,110},{49,153,22,240,110},{50,257,22,344,110},{51,360,22,447,110},{52,463,22,550,110},{53,567,22,655,110},
+                  {258,46,127,180,214},{81,197,127,284,214},{87,301,127,388,214},{69,404,127,491,214},{82,508,127,595,214},{84,611,127,699,214},
+                  {280,46,231,220,319},{65,236,231,323,319},{83,340,231,427,319},{68,445,231,532,319},{70,548,231,635,319},{71,651,231,739,319},
+                  {340,46,335,254,423},{90,270,335,357,423},{88,374,335,461,423},{67,478,335,565,423},{86,580,335,668,423},{66,685,335,773,423},
+                  {341,46,440,220,532},{342,236,440,344,532},{32,360,440,752,532}
+              };
+              // {tombol mouse, x0, y0, x1, y1}
+              static final int[][] M = {
+                  {0,835,64,969,207},{0,835,207,950,243},{1,970,64,1104,207},{1,989,207,1104,243},
+                  {2,956,212,983,277},{3,820,314,837,351},{4,820,277,837,314}
+              };
+
+              @Override
+              public void onInitializeClient() {
+                  load();
+                  HudElementRegistry.addLast(Identifier.of("vizkokeys", "hud"), (ctx, tick) -> { if (on) draw(ctx); });
+                  ClientCommandRegistrationCallback.EVENT.register((d, access) ->
+                      d.register(ClientCommandManager.literal("key").executes(c -> { open = true; return 1; })));
+                  ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                      if (open && mc.currentScreen == null) { open = false; mc.setScreen(new KeyScreen()); }
+                  });
+              }
+
+              static void draw(DrawContext ctx) {
+                  MinecraftClient mc = MinecraftClient.getInstance();
+                  int sw = mc.getWindow().getScaledWidth(), sh = mc.getWindow().getScaledHeight();
+                  float base = sw * 0.23f / 536f * val[4] / 100f;
+                  float sx = base * val[2] / 100f, sy = base * val[3] / 100f;
+                  float x = Math.max(0, sw - 536 * sx - 4) * val[0] / 100f + 2;
+                  float y = Math.max(0, sh - 266 * sy - 4) * val[1] / 100f + 2;
+                  var m = ctx.getMatrices();
+                  m.pushMatrix();
+                  m.translate(x, y);
+                  m.scale(sx, sy);
+                  full(ctx, BG);
+                  long win = mc.getWindow().getHandle();
+                  for (int[] k : K) {
+                      boolean down = GLFW.glfwGetKey(win, k[0]) == GLFW.GLFW_PRESS;
+                      if (k[0] == 340) down |= GLFW.glfwGetKey(win, 344) == GLFW.GLFW_PRESS;
+                      if (down) part(ctx, k);
+                  }
+                  for (int[] b : M) if (GLFW.glfwGetMouseButton(win, b[0]) == GLFW.GLFW_PRESS) part(ctx, b);
+                  full(ctx, FG);
+                  m.popMatrix();
+              }
+
+              static void full(DrawContext c, Identifier id) {
+                  c.drawTexture(RenderPipelines.GUI_TEXTURED, id, 0, 0, 0f, 0f, 536, 266, 536, 266, -1);
+              }
+
+              static void part(DrawContext c, int[] r) {
+                  int x = (r[1] - 40) / 2, y = (r[2] - 15) / 2;
+                  int w = (r[3] - 40 + 1) / 2 - x, h = (r[4] - 15 + 1) / 2 - y;
+                  c.drawTexture(RenderPipelines.GUI_TEXTURED, HL, x, y, (float) x, (float) y, w, h, 536, 266, -1);
+              }
+
+              static void load() {
+                  try (var in = Files.newInputStream(FILE)) {
+                      Properties p = new Properties();
+                      p.load(in);
+                      for (int i = 0; i < 5; i++) val[i] = Integer.parseInt(p.getProperty(NAME[i], "" + DEF[i]));
+                      on = Boolean.parseBoolean(p.getProperty("on", "true"));
+                  } catch (Exception ignored) { }
+              }
+
+              static void save() {
+                  try (var out = Files.newOutputStream(FILE)) {
+                      Properties p = new Properties();
+                      for (int i = 0; i < 5; i++) p.setProperty(NAME[i], "" + val[i]);
+                      p.setProperty("on", "" + on);
+                      p.store(out, "Vizko Keys");
+                  } catch (Exception ignored) { }
+              }
+          }
+          VZEOF
+          mkdir -p "$(dirname 'src/main/java/vizko/keys/KeyScreen.java')"
+          cat > 'src/main/java/vizko/keys/KeyScreen.java' <<'VZEOF'
+          package vizko.keys;
+
+          import net.minecraft.client.gui.Click;
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.text.Text;
+
+          // Menu gaya Material 3 (gelap)
+          public class KeyScreen extends Screen {
+              static final String[] LABEL = {"Posisi X", "Posisi Y", "Ukuran X", "Ukuran Y", "Ukuran keseluruhan"};
+              static final int[] MIN = {0, 0, 50, 50, 40}, MAX = {100, 100, 200, 200, 250};
+              static final int PW = 190, PH = 204;
+              private int drag = -1;
+
+              public KeyScreen() { super(Text.literal("Vizko Keys")); }
+
+              private int px() { return (width - PW) / 2; }
+              private int py() { return Math.max(2, (height - PH) / 2); }
+              // perkecil menu kalau layar terlalu pendek
+              private float zoom() { return Math.min(1f, (height - 4f) / PH); }
+              private double lx(double x) { return (x - width / 2.0) / zoom() + width / 2.0; }
+              private double ly(double y) { return (y - height / 2.0) / zoom() + height / 2.0; }
+
+              @Override public boolean shouldPause() { return false; }
+              @Override public void renderBackground(DrawContext c, int mx, int my, float d) { }
+
+              static void round(DrawContext c, int x, int y, int w, int h, int r, int col) {
+                  for (int i = 0; i < h; i++) {
+                      int d = Math.min(i, h - 1 - i), in = 0;
+                      if (d < r) in = r - (int) Math.round(Math.sqrt(r * r - (r - d - 0.5) * (r - d - 0.5)));
+                      c.fill(x + in, y + i, x + w - in, y + i + 1, col);
+                  }
+              }
+
+              @Override
+              public void render(DrawContext c, int mx, int my, float delta) {
+                  int x = px(), y = (height - PH) / 2;
+                  var m = c.getMatrices();
+                  m.pushMatrix();
+                  m.translate(width / 2f, height / 2f);
+                  m.scale(zoom(), zoom());
+                  m.translate(-width / 2f, -height / 2f);
+                  round(c, x, y, PW, PH, 12, 0xEE211F26);
+                  c.drawText(textRenderer, "Vizko Keys", x + 12, y + 11, 0xFFE6E0E9, false);
+                  // saklar
+                  int tx = x + PW - 42, ty = y + 6;
+                  round(c, tx, ty, 30, 16, 8, Keys.on ? 0xFFD0BCFF : 0xFF4A4458);
+                  round(c, tx + (Keys.on ? 16 : 2), ty + 2, 12, 12, 6, Keys.on ? 0xFF381E72 : 0xFF938F99);
+                  for (int i = 0; i < 5; i++) {
+                      int sy = y + 28 + i * 29;
+                      c.drawText(textRenderer, LABEL[i], x + 12, sy, 0xFFCAC4D0, false);
+                      String v = Keys.val[i] + "%";
+                      c.drawText(textRenderer, v, x + PW - 12 - textRenderer.getWidth(v), sy, 0xFFD0BCFF, false);
+                      int fill = (PW - 24) * (Keys.val[i] - MIN[i]) / (MAX[i] - MIN[i]);
+                      round(c, x + 12, sy + 13, PW - 24, 6, 3, 0xFF4A4458);
+                      round(c, x + 12, sy + 13, Math.max(6, fill), 6, 3, 0xFFD0BCFF);
+                      round(c, x + 10 + fill, sy + 10, 4, 12, 2, 0xFFEADDFF);
+                  }
+                  round(c, x + 12, y + PH - 28, PW - 24, 20, 10, 0xFF4A4458);
+                  c.drawCenteredTextWithShadow(textRenderer, "Reset", x + PW / 2, y + PH - 22, 0xFFE8DEF8);
+                  m.popMatrix();
+              }
+
+              private void set(int i, double x) {
+                  double t = Math.max(0, Math.min(1, (x - px() - 12) / (PW - 24)));
+                  Keys.val[i] = (int) Math.round(MIN[i] + t * (MAX[i] - MIN[i]));
+              }
+
+              @Override
+              public boolean mouseClicked(Click click, boolean doubled) {
+                  double x = lx(click.x()), y = ly(click.y()) - (height - PH) / 2;
+                  if (x < px() || x > px() + PW) return false;
+                  if (y >= 2 && y <= 24 && x > px() + PW - 48) Keys.on = !Keys.on;
+                  else if (y >= PH - 28 && y <= PH - 8) System.arraycopy(Keys.DEF, 0, Keys.val, 0, 5);
+                  else for (int i = 0; i < 5; i++) {
+                      if (y >= 28 + i * 29 + 7 && y < 28 + i * 29 + 27) { drag = i; set(i, x); }
+                  }
+                  return true;
+              }
+
+              @Override
+              public boolean mouseDragged(Click click, double dx, double dy) {
+                  if (drag >= 0) set(drag, lx(click.x()));
+                  return true;
+              }
+
+              @Override
+              public boolean mouseReleased(Click click) { drag = -1; Keys.save(); return true; }
+
+              @Override
+              public void removed() { Keys.save(); }
+          }
+          VZEOF
+          mkdir -p "$(dirname 'tex.py')"
+          cat > 'tex.py' <<'VZEOF'
+          from PIL import Image, ImageDraw, ImageFont
+          import sys, os
+          out=sys.argv[1]; os.makedirs(out,exist_ok=True)
+          S=2; W,H=1072,532
+          def P(x,y): return ((x-40)*S,(y-15)*S)
+          def R(a): return [*P(a[0],a[1]),*P(a[2],a[3])]
+          bg,hl,fg=[Image.new("RGBA",(W*S,H*S),(0,0,0,0)) for _ in range(3)]
+          b,h,f=map(ImageDraw.Draw,(bg,hl,fg))
+          font=ImageFont.truetype("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",30*S)
+          white=(255,255,255,235); blue=(22,84,222,245); dark=(0,0,0,120); LW=4*S
+          rows=[(22,110,[("Esc",46,136),("1",153,240),("2",257,344),("3",360,447),("4",463,550),("5",567,655)]),
+           (127,214,[("tab",46,180),("Q",197,284),("W",301,388),("E",404,491),("R",508,595),("T",611,699)]),
+           (231,319,[("lock",46,220),("A",236,323),("S",340,427),("D",445,532),("F",548,635),("G",651,739)]),
+           (335,423,[("shift",46,254),("Z",270,357),("X",374,461),("C",478,565),("V",580,668),("B",685,773)]),
+           (440,532,[("ctrl",46,220),("alt",236,344),("space",360,752)])]
+          def line(pts,w=LW): f.line([P(*p) for p in pts],fill=white,width=w,joint="curve")
+          for y0,y1,keys in rows:
+              for n,x0,x1 in keys:
+                  r=R((x0,y0,x1,y1))
+                  b.rounded_rectangle(r,16*S,fill=dark); h.rounded_rectangle(r,16*S,fill=blue)
+                  f.rounded_rectangle(r,16*S,outline=white,width=LW)
+                  cx,cy=(x0+x1)/2,(y0+y1)/2
+                  if n=="tab": line([(cx-15,cy),(cx+10,cy)]); line([(cx,cy-10),(cx+11,cy),(cx,cy+10)]); line([(cx+16,cy-13),(cx+16,cy+13)])
+                  elif n=="lock":
+                      f.rounded_rectangle(R((cx-13,cy-4,cx+13,cy+17)),4*S,fill=white)
+                      f.arc(R((cx-10,cy-19,cx+10,cy+5)),180,360,fill=white,width=LW); line([(cx-8,cy-8),(cx-8,cy-3)]); line([(cx+8,cy-8),(cx+8,cy-3)])
+                  elif n=="shift": f.polygon([P(*p) for p in [(cx,cy-18),(cx+18,cy),(cx+8,cy),(cx+8,cy+15),(cx-8,cy+15),(cx-8,cy),(cx-18,cy)]],fill=white)
+                  elif n=="ctrl": line([(cx-13,cy+8),(cx,cy-6),(cx+13,cy+8)])
+                  elif n=="alt": line([(cx-15,cy-9),(cx-6,cy-9),(cx+6,cy+9),(cx+15,cy+9)]); line([(cx+3,cy-9),(cx+15,cy-9)])
+                  elif n!="space": f.text(P(cx,cy),n,font=font,fill=white,anchor="mm")
+          # mouse
+          def bez(a,c1,c2,d,n=30):
+              return [tuple((1-t)**3*a[i]+3*(1-t)**2*t*c1[i]+3*(1-t)*t*t*c2[i]+t**3*d[i] for i in (0,1)) for t in [k/n for k in range(n+1)]]
+          left=bez((835,243),(843,140),(885,80),(950,66))+bez((950,66),(960,64),(965,70),(965,80))+[(965,207),(950,207),(948,215),(948,243),(835,243)]
+          right=[(2*969.5-x,y) for x,y in left]
+          body=[(835,258),(948,258),(948,270),(954,284),(969,288),(985,284),(991,270),(991,258),(1104,258),(1104,330)]+bez((1104,330),(1104,420),(1045,480),(969,480))+bez((969,480),(893,480),(835,420),(835,330))+[(835,258)]
+          for shape in (left,right,body): b.polygon([P(*p) for p in shape],fill=dark)
+          for shape in (left,right): h.polygon([P(*p) for p in shape],fill=blue)
+          wheel=R((956,212,983,277)); b.rounded_rectangle(wheel,13*S,fill=dark); h.rounded_rectangle(wheel,13*S,fill=blue)
+          for shape in (left,right,body): line(shape+[shape[1]])
+          f.rounded_rectangle(wheel,13*S,outline=white,width=LW)
+          for y0,y1 in ((277,314),(314,351)):
+              r=R((820,y0,837,y1)); b.rectangle(r,fill=dark); h.rectangle(r,fill=blue); f.rounded_rectangle(r,6*S,outline=white,width=3*S)
+          for n,i in (("bg",bg),("hl",hl),("fg",fg)):
+              i.resize((W//2*1,H//2*1),Image.LANCZOS).save(f"{out}/{n}.png")
+              open(f"{out}/{n}.png.mcmeta","w").write('{"texture":{"blur":true,"clamp":true}}')
+          VZEOF
+      - name: Buat tekstur
+        run: |
+          sudo apt-get update && sudo apt-get install -y fonts-liberation
+          python3 -m pip install --break-system-packages pillow
+          python3 tex.py src/main/resources/assets/vizkokeys/textures
+      - name: Build
+        run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizkokeys-v1.0.0
+          path: build/libs/vizkokeys-1.0.0.jar
